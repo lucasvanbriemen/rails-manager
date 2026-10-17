@@ -10,7 +10,7 @@ class DeployRunnerTest < ActiveSupport::TestCase
   HEALTHY = DeployHealthCheck::Result.new(status: :healthy, code: 200, reason: "HTTP 200")
   BROKEN  = DeployHealthCheck::Result.new(status: :error, code: 500, reason: "HTTP 500")
 
-  Command = Struct.new(:argv, :env, :chdir)
+  Command = Struct.new(:argv, :env, :chdir, :stdin)
 
   # Stands in for DeployRunner::Shell. Records every command a deploy would run
   # instead of forking it, and reproduces only the side effects the runner
@@ -39,8 +39,8 @@ class DeployRunnerTest < ActiveSupport::TestCase
       true
     end
 
-    def capture(argv, env: {}, chdir: nil)
-      @commands << Command.new(argv, env, chdir)
+    def capture(argv, env: {}, chdir: nil, stdin: nil)
+      @commands << Command.new(argv, env, chdir, stdin)
       return DeployRunner::Shell::Result.new(false, "", "no such ref") if failing?(argv)
 
       DeployRunner::Shell::Result.new(true, argv.include?("rev-parse") ? "#{@sha}\n" : "", "")
@@ -261,6 +261,68 @@ class DeployRunnerTest < ActiveSupport::TestCase
       assert_equal before, File.read(gemfile), "the deploy rewrote the repository it was deploying"
       assert_not shell.ran?("bundle", "clean", "--force")
       assert_not shell.ran?("config", "set", "--local", "frozen", "false")
+    end
+  end
+
+  # Answers every Agent call with success and records it. Minitest's `stub` is
+  # not in this bundle (see agent_protocol_test.rb).
+  def with_agent
+    calls    = []
+    original = Agent.method(:call)
+    Agent.define_singleton_method(:call) do |verb, **params|
+      calls << [ verb.to_s, params ]
+      Agent::Result.new(true, "", "", nil, nil)
+    end
+    yield calls
+  ensure
+    Agent.define_singleton_method(:call, original)
+  end
+
+  # Another webspace's FakeShell: the runner cannot touch that tree itself.
+  class OtherUserShell < FakeShell
+    def same_user? = false
+  end
+
+  test "a laravel app in place builds with its own recipe, not rails'" do
+    Dir.mktmpdir do |dir|
+      app        = make_app(dir, app_kind: "laravel", php_version: "8.3")
+      shell      = FakeShell.new
+      privileged = FakePrivileged.new
+
+      with_agent do |calls|
+        ok, deployment = run_deploy(app, shell: shell, privileged: privileged)
+
+        assert ok, deployment.log
+        assert shell.ran?("composer", "install")
+        assert shell.ran?("/usr/bin/php8.3", "artisan", "migrate", "--force")
+        assert shell.ran?("/usr/bin/php8.3", "artisan", "route:cache")
+        assert_not shell.ran?("bundle", "install", "--jobs", "4")
+        assert_not shell.ran?("bundle", "exec", "rails", "assets:precompile")
+        # Reloaded once, through the agent — not again by the recipe's own step.
+        assert_equal [ "fpm.reload" ], calls.map(&:first)
+        assert_empty privileged.calls
+      end
+    end
+  end
+
+  test "an app in another webspace is touched only through its own user" do
+    Dir.mktmpdir do |dir|
+      app   = make_app(dir, app_kind: "laravel", php_version: "8.3", runtime_user: "mos-safeguards.com_eea0inbcx8t",
+                            env_text: "APP_KEY=secret\n")
+      shell = OtherUserShell.new
+
+      with_agent do
+        ok, deployment = run_deploy(app, shell: shell)
+
+        assert ok, deployment.log
+        assert shell.ran?("test", "-d", File.join(dir, ".git"))
+        assert shell.ran?("mkdir", "-p", File.join(dir, "config"))
+        write = shell.find("sh", "-c")
+        assert_equal File.join(dir, ".env"), write.argv.last
+        assert_equal "APP_KEY=secret\n", write.stdin
+        assert_not_includes write.argv.join(" "), "secret", "the secret went on a command line"
+        assert_empty Dir.children(dir), "the runner wrote into another webspace as itself"
+      end
     end
   end
 
@@ -560,6 +622,16 @@ class DeployRunnerTest < ActiveSupport::TestCase
                     bundle install],
                  shell.send(:as_user, %w[bundle install],
                             { "BUNDLE_PATH" => "vendor/bundle", "RUBYOPT" => nil })
+  end
+
+  # Process.spawn would change directory as the manager, which cannot enter
+  # another webspace at all — so the change happens after sudo, as its owner.
+  test "a command for another webspace's user changes directory on the far side of sudo" do
+    shell = DeployRunner::Shell.new(user: "mos-safeguards.com_eea0inbcx8t")
+
+    assert_equal %w[sudo -n -u mos-safeguards.com_eea0inbcx8t -H -- env -C /srv/site A=1 git status],
+                 shell.send(:as_user, %w[git status], { "A" => "1" }, "/srv/site")
+    assert_not shell.send(:spawn_options, "/srv/site").key?(:chdir)
   end
 
   test "a command for this manager's own user is run directly" do

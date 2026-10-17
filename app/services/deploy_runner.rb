@@ -539,18 +539,26 @@ class DeployRunner
     res
   end
 
-  # Today's deploy, unchanged: every step runs in the directory the web server is
-  # serving, so a failure anywhere in the middle is visible to the internet. Kept
-  # because it is what every app is still configured for, and because switching
-  # an app to atomic releases moves its code to app_path/current and needs its
-  # vhost repointed in the same change.
+  # Today's deploy: every step runs in the directory the web server is serving,
+  # so a failure anywhere in the middle is visible to the internet. Kept because
+  # it is what every app is still configured for, and because switching an app
+  # to atomic releases moves its code to app_path/current and needs its vhost
+  # repointed in the same change.
+  #
+  # A Ruby app builds the way it always has. Every other kind builds with its
+  # own recipe — the same steps the atomic path runs — because bundle, db:prepare
+  # and assets:precompile mean nothing in a Laravel or static checkout.
   def in_place_deploy!
     fetch_code!
     clean_placeholder!
     write_secrets!
-    bundle_install!
-    prepare_databases!
-    precompile_assets!
+    if @app.ruby?
+      bundle_install!
+      prepare_databases!
+      precompile_assets!
+    else
+      run_build_steps!(@app.app_path)
+    end
     restart!
     verify!
   end
@@ -567,12 +575,13 @@ class DeployRunner
   def git_sync!
     target = @ref.presence || "origin/#{@app.git_branch}"
 
-    if Dir.exist?(File.join(@app.app_path, ".git"))
+    if app_dir?(File.join(@app.app_path, ".git"))
       set_origin!
     else
-      log "initializing git checkout in #{@app.app_path}\n" unless Dir.exist?(@app.app_path)
-      log "adopting existing directory as a git checkout\n" if Dir.exist?(@app.app_path)
-      FileUtils.mkdir_p(@app.app_path)
+      existing = app_dir?(@app.app_path)
+      log "initializing git checkout in #{@app.app_path}\n" unless existing
+      log "adopting existing directory as a git checkout\n" if existing
+      app_mkdir_p(@app.app_path)
       git! "init", "-q", "-b", @app.git_branch
       git! "remote", "add", "origin", @app.git_repo_url
     end
@@ -609,10 +618,9 @@ class DeployRunner
   # the placeholder forever. Remove it (only when it's actually the Plesk page).
   def clean_placeholder!
     [ File.join(@app.public_path, "index.html"), File.join(@app.app_path, "index.html") ].each do |f|
-      next unless File.exist?(f)
-      next unless File.read(f).include?(DeployHealthCheck::PLACEHOLDER)
+      next unless app_read(f).to_s.include?(DeployHealthCheck::PLACEHOLDER)
 
-      File.delete(f)
+      app_delete(f)
       log "removed Plesk placeholder #{f}\n"
     end
   end
@@ -625,25 +633,67 @@ class DeployRunner
   # Write secrets the app needs to boot — the two things missing on git.ltvb.nl.
   def write_secrets!
     log "\n--- write secrets (.env, master.key) ---\n"
-    FileUtils.mkdir_p(File.join(@app.app_path, "config"))
+    app_mkdir_p(File.join(@app.app_path, "config"))
 
     if @app.master_key.present?
-      path = File.join(@app.app_path, "config", "master.key")
-      File.write(path, @app.master_key)
-      File.chmod(0o600, path)
+      app_write_private(File.join(@app.app_path, "config", "master.key"), @app.master_key)
       log "wrote config/master.key\n"
     else
       log "no master.key stored — skipping (credentials must not be needed to boot)\n"
     end
 
     if @app.env_text.present?
-      env_path = File.join(@app.app_path, ".env")
-      File.write(env_path, @app.env_text)
-      File.chmod(0o600, env_path)
+      app_write_private(File.join(@app.app_path, ".env"), @app.env_text)
       log "wrote .env (#{@app.env_text.lines.count} lines)\n"
     else
       log "no .env stored — leaving any existing .env untouched\n"
     end
+  end
+
+  # ---- the app's own files -------------------------------------------------
+
+  # An in-place deploy reads and writes inside the app's checkout. When the app
+  # belongs to another webspace this process cannot even list that directory
+  # (its parent is 0710 to the webspace's own group), so every touch goes
+  # through the shell as the app's user instead. Within the manager's own
+  # webspace plain Ruby is enough, and that is what has always run there.
+  def app_dir?(path)
+    return Dir.exist?(path) if @shell.same_user?
+
+    @shell.capture([ "test", "-d", path ]).ok
+  end
+
+  def app_mkdir_p(path)
+    return FileUtils.mkdir_p(path) if @shell.same_user?
+
+    run! [ "mkdir", "-p", path ], chdir: nil
+  end
+
+  # nil when the file is missing or unreadable.
+  def app_read(path)
+    return (File.exist?(path) ? File.read(path) : nil) if @shell.same_user?
+
+    result = @shell.capture([ "cat", path ])
+    result.ok ? result.out : nil
+  end
+
+  def app_delete(path)
+    return File.delete(path) if @shell.same_user?
+
+    run! [ "rm", "-f", path ], chdir: nil
+  end
+
+  # Owner-only from the moment it exists: the content goes in on stdin, never on
+  # a command line where `ps` could show it.
+  def app_write_private(path, content)
+    if @shell.same_user?
+      File.write(path, content)
+      File.chmod(0o600, path)
+      return
+    end
+
+    result = @shell.capture([ "sh", "-c", 'umask 077 && cat > "$1" && chmod 600 "$1"', "sh", path ], stdin: content)
+    raise StepFailed, "could not write #{path}: #{result.err.presence || 'failed'}" unless result.ok
   end
 
   def bundle_install!
@@ -891,7 +941,7 @@ class DeployRunner
     # the command succeeded; what a failure means is the caller's business.
     def run(argv, env: {}, chdir: nil)
       Bundler.with_unbundled_env do
-        Open3.popen2e(spawn_env(env), *as_user(argv, env), **spawn_options(chdir)) do |stdin, out, wait|
+        Open3.popen2e(spawn_env(env), *as_user(argv, env, chdir), **spawn_options(chdir)) do |stdin, out, wait|
           stdin.close
           out.each_line { |line| @on_output.call(line) }
           wait.value.success?
@@ -902,9 +952,9 @@ class DeployRunner
       false
     end
 
-    def capture(argv, env: {}, chdir: nil)
+    def capture(argv, env: {}, chdir: nil, stdin: nil)
       out, err, status = Bundler.with_unbundled_env do
-        Open3.capture3(spawn_env(env), *as_user(argv, env), **spawn_options(chdir))
+        Open3.capture3(spawn_env(env), *as_user(argv, env, chdir), stdin_data: stdin.to_s, **spawn_options(chdir))
       end
       Result.new(!!status&.success?, out, err)
     rescue StandardError => e
@@ -920,10 +970,16 @@ class DeployRunner
     # the values have to be re-applied on the far side by `env` — and there the
     # unsets come free, because sudo has already dropped everything. Doing both
     # here means no caller has to know which case it is in.
-    def as_user(argv, env)
+    #
+    # The working directory is the same story. Process.spawn changes into it as
+    # THIS user, before sudo runs, and another webspace's checkout is not
+    # reachable by this user at all. So across uids `env -C` changes into it on
+    # the far side instead, as the user who owns it.
+    def as_user(argv, env, chdir = nil)
       return argv if same_user?
 
-      [ "sudo", "-n", "-u", user, "-H", "--", "env", *env.compact.map { |k, v| "#{k}=#{v}" }, *argv ]
+      [ "sudo", "-n", "-u", user, "-H", "--", "env", *([ "-C", chdir.to_s ] if chdir),
+        *env.compact.map { |k, v| "#{k}=#{v}" }, *argv ]
     end
 
     def spawn_env(env)
@@ -935,7 +991,7 @@ class DeployRunner
     # HOME and the rest), so the unsetting is done by AppShellEnv's nils.
     def spawn_options(chdir)
       options = { unsetenv_others: false }
-      options[:chdir] = chdir if chdir
+      options[:chdir] = chdir if chdir && same_user?
       options
     end
   end
