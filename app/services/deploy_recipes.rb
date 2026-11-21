@@ -196,6 +196,15 @@ module DeployRecipes
   # are deliberately handed to a login shell — the login shell is also what makes
   # nvm/node and rbenv resolve.
   def self.repo(app)
+    follow_up(app)
+  end
+
+  # ---- follow-up commands --------------------------------------------------
+
+  # The operator's own free-text lines, for any kind. A repo runs them as its
+  # whole recipe; every other kind runs them once the deploy is live and healthy
+  # (DeployRunner#run_follow_up_commands!), so they never ship inside a build.
+  def self.follow_up(app)
     app.post_deploy_command_list.each_with_index.map do |command, i|
       Step.new(key: :"post_deploy_#{i + 1}", label: command, argv: [ "bash", "-lc", command ])
     end

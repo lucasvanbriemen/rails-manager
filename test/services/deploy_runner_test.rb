@@ -242,6 +242,70 @@ class DeployRunnerTest < ActiveSupport::TestCase
     end
   end
 
+  # --- follow-up commands ---------------------------------------------------
+
+  test "an in-place app runs its follow-up commands after the build, from the app directory" do
+    with_agent do
+      Dir.mktmpdir do |dir|
+        app = make_app(dir, post_deploy_commands: "./deploy-extra.sh\n# a comment\n")
+        install_rbenv(dir)
+        shell = FakeShell.new
+
+        ok, deployment = run_deploy(app, shell: shell)
+
+        assert ok, deployment.log
+        follow_up = shell.find("bash", "-lc", "./deploy-extra.sh")
+        assert follow_up, "the follow-up command never ran"
+        assert_equal dir, follow_up.chdir
+        assert_equal 1, shell.commands.count { |c| c.argv.first == "bash" }, "comments are not commands"
+        assert_operator shell.commands.index(follow_up), :>,
+                        shell.commands.index(shell.find("rails", "assets:precompile"))
+      end
+    end
+  end
+
+  test "follow-up commands never run when the site is not healthy" do
+    with_agent do
+      Dir.mktmpdir do |dir|
+        app = make_app(dir, post_deploy_commands: "./deploy-extra.sh")
+        install_rbenv(dir)
+        shell = FakeShell.new
+
+        ok, _deployment = run_deploy(app, shell: shell, health: broken)
+
+        assert_not ok
+        assert_not shell.ran?("bash", "-lc", "./deploy-extra.sh")
+      end
+    end
+  end
+
+  test "a failing follow-up command fails the deploy but leaves the app restarted" do
+    with_agent do |calls|
+      Dir.mktmpdir do |dir|
+        app = make_app(dir, post_deploy_commands: "./deploy-extra.sh")
+        install_rbenv(dir)
+
+        ok, deployment = run_deploy(app, shell: FakeShell.new(fail_on: [ "./deploy-extra.sh" ]))
+
+        assert_not ok
+        assert_equal "failed", deployment.status
+        assert_includes calls.map(&:first), "systemd.restart", "the app was not restarted before the follow-up ran"
+      end
+    end
+  end
+
+  test "an atomic app runs its follow-up commands in the release that is now current" do
+    Dir.mktmpdir do |dir|
+      app   = atomic_app(dir, post_deploy_commands: "./deploy-extra.sh")
+      shell = FakeShell.new
+
+      ok, deployment = run_deploy(app, shell: shell)
+
+      assert ok, deployment.log
+      assert_equal layout_for(app).current_path, shell.find("bash", "-lc", "./deploy-extra.sh").chdir
+    end
+  end
+
   # heal_stringio! appended `gem "stringio", …` to the app's own tracked Gemfile
   # when a deploy failed its health check. A deploy that edits the repository it
   # is deploying is a trap: the next `git reset --hard` reverts the "fix"

@@ -135,6 +135,19 @@ class DeployRunner
     ensure_deploy_user!
     log "\n--- deploy strategy: #{strategy} ---\n"
     strategy == ATOMIC ? atomic_deploy! : in_place_deploy!
+    run_follow_up_commands!
+  end
+
+  # The operator's follow-up lines (App#post_deploy_commands), run only after the
+  # new code is live and passed its health check: a failure here marks the
+  # deploy failed, but can no longer stop or roll back what is serving.
+  def run_follow_up_commands!
+    steps = DeployRecipes.follow_up(@app)
+    return if steps.empty?
+
+    chdir = strategy == ATOMIC ? ReleaseLayout.new(@app, now: @now).current_path : @app.app_path
+    log "\n--- follow-up commands (#{steps.size}) ---\n"
+    steps.each { |step| run_step!(step, chdir: chdir) }
   end
 
   # ---- atomic releases -----------------------------------------------------

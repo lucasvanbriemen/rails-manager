@@ -59,6 +59,15 @@
         <dt>Primary DB</dt><dd><%= @app.primary_db_kind %></dd>
         <dt>master.key</dt><dd><%= @app.master_key.present? ? "set" : "—" %></dd>
         <dt>.env</dt><dd><%= @app.env_text.present? ? "#{@app.env_text.lines.count} lines" : "—" %></dd>
+        <dt>Follow-up</dt>
+        <dd>
+          <% cmds = @app.post_deploy_command_list %>
+          <% if cmds.empty? %>
+            <span class="muted">none</span>
+          <% else %>
+            <ol class="mono"><% cmds.each { |c| %><li><%= c %></li><% } %></ol>
+          <% end %>
+        </dd>
       </dl>
       <%# Two very different outcomes behind one route, so the button has to say
           which one it is. AppsController#destroy only tears down the hosting for

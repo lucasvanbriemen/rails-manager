@@ -122,6 +122,12 @@
       <%= f.text_area :env_text, rows: 6, class: "mono", placeholder: "DB_HOST=...\nDB_DATABASE=..." %>
     </div>
 
+    <div class="field">
+      <%= f.label :post_deploy_commands, "Follow-up commands" %>
+      <%= f.text_area :post_deploy_commands, rows: 4, class: "mono", placeholder: "./bin/notify-deploy" %>
+      <p class="field__hint">One command per line, run in order from the app directory after the deploy is live and healthy (login shell). A failing command marks the deploy failed but doesn't roll it back. Lines starting with <code>#</code> are ignored.</p>
+    </div>
+
     <fieldset>
       <legend>Serving</legend>
       <p class="field__hint">
