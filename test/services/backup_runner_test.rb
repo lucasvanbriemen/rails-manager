@@ -353,6 +353,26 @@ class BackupRunnerTest < ActiveSupport::TestCase
     end
   end
 
+  test "aio's music stays out of the tar and the rest of its storage does not" do
+    Dir.mktmpdir do |tmp|
+      root = File.join(tmp, "aio.ltvb.nl")
+      write(root, ".env", "SECRET=1")
+      write(root, "storage/audio/-5iDKWV6Chg.mp3", "x" * 64)
+      write(root, "storage/files/upload.png", "png")
+      write(root, "storage/whatsapp/auth/creds.json", "{}")
+
+      with_run(tmp: tmp, apps: [ app(tmp, "aio.ltvb.nl") ]) do |backup, dir|
+        listed = tar_contents(File.join(dir, backup.entries_of_kind("files").sole[:path]))
+
+        assert_empty listed.grep(%r{storage/audio})
+        assert_includes listed, "storage/files/upload.png"
+        assert_includes listed, "storage/whatsapp/auth/creds.json"
+        assert_equal %w[aio.ltvb.nl:storage/audio], backup.exclusion_entries.map { |row| row[:target] }
+        assert_match(/off this box/, backup.exclusion_entries.first[:reason])
+      end
+    end
+  end
+
   test "an app with no exclusion policy excludes nothing" do
     assert_empty BackupRunner.file_exclusions_for("git.ltvb.nl")
     assert_empty BackupRunner.excluded_paths_for("git.ltvb.nl")

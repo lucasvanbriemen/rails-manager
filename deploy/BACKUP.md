@@ -260,6 +260,14 @@ already compressed.
 protected — it needs a copy off this box by some other route, and until it has
 one, that is 6.3 GB with a single copy on a single disk.
 
+### `aio.ltvb.nl:storage/audio`
+
+The same music, after it moved into aio. The exclusion did not move with it, so
+by 2026-12-28 every run was 14 GB, 12 GB of it audio, and retained runs held
+162 GB. The rest of aio's `storage` (uploads, WhatsApp auth, attachments) is
+still backed up. As above, the audio is excluded, not protected: it needs a copy
+off this box.
+
 ## What it does not cover — why this run is `partial`
 
 The run ended `partial`, with 14 problems, all the same problem:

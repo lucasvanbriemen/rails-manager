@@ -246,6 +246,15 @@ class BackupRunner
               "Together they are ~95% of every run and the reason a 17-directory retention " \
               "schedule would cost ~118 GB against 274 GB free. storage/audio still needs a copy " \
               "off this box by another route — it is excluded, not protected elsewhere."
+    },
+    # The music moved into aio, and its audio directory came with it — without
+    # this entry. By 2026-12-28 that was 12 GB in every run and 162 GB retained.
+    "aio.ltvb.nl" => {
+      paths: %w[storage/audio],
+      reason: "12 GB of already-compressed music in storage/audio (measured 2026-12-28), ~85% of a " \
+              "14 GB run; retained runs had reached 162 GB of a 348 GB disk. The rest of storage " \
+              "(uploads, WhatsApp auth, attachments) is still backed up. storage/audio still needs " \
+              "a copy off this box by another route — it is excluded, not protected elsewhere."
     }
   }.freeze
 
