@@ -222,7 +222,8 @@ class BackupRunner
 
   # Per-APP file exclusions, held to exactly the rules POLICIES is held to: a
   # named target, a written reason, recorded on the Backup row and in the
-  # manifest. Keyed by App#name.
+  # manifest. Keyed by the checkout's
+  # directory name, NOT App#name: that is a display name (aio's is "All in one").
   #
   # This exists because RUBY_APP_FILES tars `storage`, and one app's storage is
   # not documents: /var/www/vhosts/ltvb.nl/music.ltvb.nl/storage/audio is 6.3 GB
@@ -348,7 +349,7 @@ class BackupRunner
     # "what is not in here, of the MariaDB kind".
     def exclusions
       databases.flat_map { |database| BackupRunner.exclusions_for(database, policies[database]) } +
-        app_files.flat_map { |set| BackupRunner.file_exclusions_for(set[:name]) }
+        app_files.flat_map { |set| BackupRunner.file_exclusions_for(File.basename(set[:path])) }
     end
 
     def to_params
@@ -1053,7 +1054,7 @@ class BackupRunner
       next if entries.empty?
 
       { name: app.name, path: app.app_path, entries: entries,
-        excludes: self.class.excluded_paths_for(app.name) }
+        excludes: self.class.excluded_paths_for(File.basename(app.app_path)) }
     end
   end
 

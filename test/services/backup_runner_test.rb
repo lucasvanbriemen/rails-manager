@@ -361,7 +361,10 @@ class BackupRunnerTest < ActiveSupport::TestCase
       write(root, "storage/files/upload.png", "png")
       write(root, "storage/whatsapp/auth/creds.json", "{}")
 
-      with_run(tmp: tmp, apps: [ app(tmp, "aio.ltvb.nl") ]) do |backup, dir|
+      # Its App row is called "All in one": the policy must match the directory.
+      aio = app(tmp, "aio.ltvb.nl").tap { |record| record.name = "All in one" }
+
+      with_run(tmp: tmp, apps: [ aio ]) do |backup, dir|
         listed = tar_contents(File.join(dir, backup.entries_of_kind("files").sole[:path]))
 
         assert_empty listed.grep(%r{storage/audio})
